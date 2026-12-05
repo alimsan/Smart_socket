@@ -1,0 +1,502 @@
+import 'package:flutter/material.dart';
+
+import '../controllers/socket_controller.dart';
+import '../models/smart_socket.dart';
+import '../widgets/socket_card.dart';
+import '../widgets/socket_dialogs.dart';
+
+/// Halaman utama kontrol & monitoring seluruh CozyLife Smart Socket.
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key, required this.controller});
+
+  final SocketController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final sockets = controller.sockets;
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Row(
+              children: [
+                Icon(Icons.power_outlined, color: Color(0xFF10B981)),
+                SizedBox(width: 10),
+                Text('Smart Socket'),
+              ],
+            ),
+            actions: [
+              IconButton(
+                tooltip: controller.autoRefreshEnabled
+                    ? 'Auto-sync aktif (tiap 5 dtk)'
+                    : 'Auto-sync nonaktif',
+                icon: Icon(
+                  controller.autoRefreshEnabled
+                      ? Icons.sync
+                      : Icons.sync_disabled,
+                  color: controller.autoRefreshEnabled
+                      ? const Color(0xFF10B981)
+                      : const Color(0xFF94A3B8),
+                ),
+                onPressed: () {
+                  final next = !controller.autoRefreshEnabled;
+                  controller.setAutoRefresh(next);
+                  _showSnack(
+                    context,
+                    next ? 'Auto-sync diaktifkan' : 'Auto-sync dijeda',
+                  );
+                },
+              ),
+              IconButton(
+                tooltip: 'Scan Wi-Fi (Port 5555)',
+                icon: const Icon(Icons.radar),
+                onPressed: controller.isScanning
+                    ? null
+                    : () => _handleScanLan(context),
+              ),
+              IconButton(
+                tooltip: 'Tambah Socket Manual',
+                icon: const Icon(Icons.add_circle_outline),
+                onPressed: () => _handleAddSocket(context),
+              ),
+              IconButton(
+                tooltip: 'Refresh Semua',
+                icon: const Icon(Icons.refresh),
+                onPressed: controller.isRefreshingAll
+                    ? null
+                    : () => controller.refreshAll(),
+              ),
+            ],
+          ),
+          body: RefreshIndicator(
+            onRefresh: () => controller.refreshAll(),
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  sliver: SliverToBoxAdapter(
+                    child: _SummaryBanner(
+                      totalCount: sockets.length,
+                      onlineCount: controller.onlineCount,
+                      activeCount: controller.activeCount,
+                      totalPowerWatts: controller.totalPowerWatts,
+                      isRefreshing: controller.isRefreshingAll,
+                      onTurnAllOn: sockets.isEmpty
+                          ? null
+                          : () => _handleTurnAll(context, true),
+                      onTurnAllOff: sockets.isEmpty
+                          ? null
+                          : () => _handleTurnAll(context, false),
+                    ),
+                  ),
+                ),
+                if (controller.isScanning)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: _ScanProgressBanner(
+                        scanned: controller.scanScanned,
+                        total: controller.scanTotal,
+                      ),
+                    ),
+                  ),
+                if (sockets.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _EmptySocketsView(
+                      onScan: () => _handleScanLan(context),
+                      onAddManual: () => _handleAddSocket(context),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                    sliver: SliverLayoutBuilder(
+                      builder: (context, constraints) {
+                        final isWide = constraints.crossAxisExtent >= 700;
+                        if (isWide) {
+                          return SliverGrid(
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              mainAxisSpacing: 12,
+                              crossAxisSpacing: 12,
+                              mainAxisExtent: 222,
+                            ),
+                            delegate: SliverChildBuilderDelegate(
+                              (context, index) =>
+                                  _buildCard(context, sockets[index]),
+                              childCount: sockets.length,
+                            ),
+                          );
+                        }
+
+                        return SliverList.separated(
+                          itemCount: sockets.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (context, index) =>
+                              _buildCard(context, sockets[index]),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCard(BuildContext context, SmartSocket socket) {
+    return SocketCard(
+      key: ValueKey(socket.id),
+      socket: socket,
+      onToggle: () async {
+        final error = await controller.toggleSocket(socket.id);
+        if (error != null && context.mounted) {
+          _showSnack(context, error, isError: true);
+        }
+      },
+      onRefresh: () => controller.refreshSocket(socket.id),
+      onEdit: () => _handleEditSocket(context, socket),
+      onDelete: () => _handleDeleteSocket(context, socket),
+    );
+  }
+
+  Future<void> _handleScanLan(BuildContext context) async {
+    final detectedPrefix = await controller.detectSubnetPrefix();
+    if (!context.mounted) return;
+
+    final prefix = await showScanLanDialog(
+      context,
+      initialPrefix: detectedPrefix,
+    );
+    if (prefix == null || !context.mounted) return;
+
+    final result = await controller.scanLan(subnetPrefix: prefix);
+    if (!context.mounted) return;
+
+    _showSnack(
+      context,
+      'Scan selesai: ${result.totalFound} ditemukan '
+      '(${result.added} baru, ${result.updated} diperbarui).',
+    );
+  }
+
+  Future<void> _handleAddSocket(BuildContext context) async {
+    final form = await showSocketFormDialog(context);
+    if (form == null || !context.mounted) return;
+
+    final error = await controller.addManualSocket(
+      name: form.name,
+      ip: form.ip,
+      port: form.port,
+    );
+    if (error != null && context.mounted) {
+      _showSnack(context, error, isError: true);
+    }
+  }
+
+  Future<void> _handleEditSocket(
+    BuildContext context,
+    SmartSocket socket,
+  ) async {
+    final form = await showSocketFormDialog(context, initial: socket);
+    if (form == null || !context.mounted) return;
+
+    final error = await controller.updateSocket(
+      id: socket.id,
+      name: form.name,
+      ip: form.ip,
+      port: form.port,
+    );
+    if (error != null && context.mounted) {
+      _showSnack(context, error, isError: true);
+    }
+  }
+
+  Future<void> _handleDeleteSocket(
+    BuildContext context,
+    SmartSocket socket,
+  ) async {
+    final confirmed = await showConfirmDeleteDialog(context, socket: socket);
+    if (!confirmed) return;
+    await controller.removeSocket(socket.id);
+    if (context.mounted) {
+      _showSnack(context, '${socket.name} dihapus.');
+    }
+  }
+
+  Future<void> _handleTurnAll(BuildContext context, bool turnOn) async {
+    final confirmed = await showConfirmMasterActionDialog(
+      context,
+      turnOn: turnOn,
+      count: controller.sockets.length,
+    );
+    if (!confirmed || !context.mounted) return;
+
+    final failures = await controller.turnAll(turnOn);
+    if (!context.mounted) return;
+
+    if (failures > 0) {
+      _showSnack(
+        context,
+        '$failures socket gagal merespons.',
+        isError: true,
+      );
+    } else {
+      _showSnack(
+        context,
+        turnOn ? 'Semua socket dinyalakan.' : 'Semua socket dimatikan.',
+      );
+    }
+  }
+
+  void _showSnack(
+    BuildContext context,
+    String message, {
+    bool isError = false,
+  }) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor:
+              isError ? const Color(0xFFB91C1C) : const Color(0xFF1E293B),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+}
+
+class _SummaryBanner extends StatelessWidget {
+  const _SummaryBanner({
+    required this.totalCount,
+    required this.onlineCount,
+    required this.activeCount,
+    required this.totalPowerWatts,
+    required this.isRefreshing,
+    required this.onTurnAllOn,
+    required this.onTurnAllOff,
+  });
+
+  final int totalCount;
+  final int onlineCount;
+  final int activeCount;
+  final int totalPowerWatts;
+  final bool isRefreshing;
+  final VoidCallback? onTurnAllOn;
+  final VoidCallback? onTurnAllOff;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _SummaryStat(
+                  label: 'Nyala',
+                  value: '$activeCount / $totalCount',
+                  valueColor: const Color(0xFF10B981),
+                ),
+              ),
+              Expanded(
+                child: _SummaryStat(
+                  label: 'Online',
+                  value: '$onlineCount / $totalCount',
+                  valueColor: const Color(0xFF38BDF8),
+                ),
+              ),
+              Expanded(
+                child: _SummaryStat(
+                  label: 'Total Daya',
+                  value: '$totalPowerWatts W',
+                  valueColor: const Color(0xFFF59E0B),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: onTurnAllOn,
+                  icon: const Icon(Icons.flash_on, size: 18),
+                  label: const Text('Nyalakan Semua'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF10B981),
+                    side: BorderSide(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.45),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: onTurnAllOff,
+                  icon: const Icon(Icons.power_off_outlined, size: 18),
+                  label: const Text('Matikan Semua'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFCA5A5),
+                    side: BorderSide(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.45),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (isRefreshing) ...[
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(minHeight: 2),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryStat extends StatelessWidget {
+  const _SummaryStat({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            color: valueColor,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ScanProgressBanner extends StatelessWidget {
+  const _ScanProgressBanner({required this.scanned, required this.total});
+
+  final int scanned;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = total > 0 ? scanned / total : 0.0;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFF38BDF8).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Memindai jaringan lokal... ($scanned / $total host)',
+            style: const TextStyle(fontSize: 12, color: Color(0xFFBAE6FD)),
+          ),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: progress),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptySocketsView extends StatelessWidget {
+  const _EmptySocketsView({
+    required this.onScan,
+    required this.onAddManual,
+  });
+
+  final VoidCallback onScan;
+  final VoidCallback onAddManual;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.power_off_outlined,
+              size: 56,
+              color: Color(0xFF64748B),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Belum ada Smart Socket terdaftar',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Scan jaringan Wi-Fi atau masukkan IP lokal perangkat CozyLife secara manual.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.icon(
+                  onPressed: onScan,
+                  icon: const Icon(Icons.radar),
+                  label: const Text('Scan Wi-Fi'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onAddManual,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Tambah Manual'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
