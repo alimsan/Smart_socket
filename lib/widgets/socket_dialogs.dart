@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/smart_socket.dart';
 import '../services/cozylife_protocol.dart';
@@ -238,6 +239,158 @@ Future<bool> showConfirmDeleteDialog(
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Hapus'),
+          ),
+        ],
+      );
+    },
+  );
+  return result ?? false;
+}
+
+/// Dialog menampilkan JSON starter saat ini dengan tombol salin ke clipboard.
+Future<void> showExportStarterJsonDialog(
+  BuildContext context, {
+  required String jsonText,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('Starter JSON Konfigurasi'),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+              ),
+              child: SelectableText(
+                jsonText,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  color: Color(0xFFCBD5E1),
+                ),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Tutup'),
+          ),
+          FilledButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: jsonText));
+              if (dialogContext.mounted) {
+                Navigator.of(dialogContext).pop();
+              }
+            },
+            icon: const Icon(Icons.copy, size: 18),
+            label: const Text('Salin JSON'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Dialog untuk menempel/mengimpor JSON starter konfigurasi smart socket.
+Future<String?> showImportStarterJsonDialog(BuildContext context) {
+  final controller = TextEditingController();
+  final formKey = GlobalKey<FormState>();
+
+  return showDialog<String>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('Import Starter JSON'),
+        content: SizedBox(
+          width: 480,
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Tempel JSON format {"sockets": [...]} atau array [...] untuk mengganti daftar socket.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                ),
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: controller,
+                  maxLines: 10,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  decoration: const InputDecoration(
+                    hintText: '{"sockets": [{"name": "Socket 1", "ip": "192.168.1.3"}]}',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'JSON tidak boleh kosong';
+                    }
+                    return null;
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              final data = await Clipboard.getData('text/plain');
+              if (data?.text != null) {
+                controller.text = data!.text!;
+              }
+            },
+            icon: const Icon(Icons.paste, size: 18),
+            label: const Text('Tempel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              Navigator.of(dialogContext).pop(controller.text.trim());
+            },
+            child: const Text('Import'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Dialog konfirmasi reset daftar socket kembali ke isi `assets/smart_sockets_starter.json`.
+Future<bool> showConfirmResetStarterDialog(BuildContext context) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text('Reset ke Starter JSON?'),
+        content: const Text(
+          'Daftar socket saat ini akan dikembalikan ke konfigurasi bawaan di smart_sockets_starter.json.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Reset'),
           ),
         ],
       );

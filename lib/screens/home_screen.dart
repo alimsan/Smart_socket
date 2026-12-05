@@ -68,6 +68,48 @@ class HomeScreen extends StatelessWidget {
                     ? null
                     : () => controller.refreshAll(),
               ),
+              PopupMenuButton<String>(
+                tooltip: 'Starter JSON',
+                icon: const Icon(Icons.data_object),
+                color: const Color(0xFF1E293B),
+                onSelected: (value) {
+                  if (value == 'export') _handleExportJson(context);
+                  if (value == 'import') _handleImportJson(context);
+                  if (value == 'reset') _handleResetStarter(context);
+                },
+                itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'export',
+                    child: Row(
+                      children: [
+                        Icon(Icons.code, size: 18),
+                        SizedBox(width: 10),
+                        Text('Export / Lihat Starter JSON'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'import',
+                    child: Row(
+                      children: [
+                        Icon(Icons.file_upload_outlined, size: 18),
+                        SizedBox(width: 10),
+                        Text('Import Starter JSON'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'reset',
+                    child: Row(
+                      children: [
+                        Icon(Icons.restart_alt, size: 18),
+                        SizedBox(width: 10),
+                        Text('Reset ke Starter JSON'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
           body: RefreshIndicator(
@@ -254,6 +296,38 @@ class HomeScreen extends StatelessWidget {
         context,
         turnOn ? 'Semua socket dinyalakan.' : 'Semua socket dimatikan.',
       );
+    }
+  }
+
+  Future<void> _handleExportJson(BuildContext context) async {
+    final jsonText = controller.exportStarterJson();
+    await showExportStarterJsonDialog(context, jsonText: jsonText);
+  }
+
+  Future<void> _handleImportJson(BuildContext context) async {
+    final raw = await showImportStarterJsonDialog(context);
+    if (raw == null || !context.mounted) return;
+
+    final error = await controller.importStarterJson(raw);
+    if (!context.mounted) return;
+
+    if (error != null) {
+      _showSnack(context, error, isError: true);
+    } else {
+      _showSnack(
+        context,
+        'Starter JSON diimpor (${controller.sockets.length} socket).',
+      );
+    }
+  }
+
+  Future<void> _handleResetStarter(BuildContext context) async {
+    final confirmed = await showConfirmResetStarterDialog(context);
+    if (!confirmed || !context.mounted) return;
+
+    await controller.resetToDefaults();
+    if (context.mounted) {
+      _showSnack(context, 'Daftar socket direset ke Starter JSON.');
     }
   }
 

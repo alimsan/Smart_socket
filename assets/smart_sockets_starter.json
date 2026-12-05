@@ -13,12 +13,19 @@
     "switchDpid": 1,
     "switchOnValue": 255,
     "switchOffValue": 0,
-    "meteringAttrs": [1, 26, 27, 28, 29, 42]
+    "meteringAttrs": [
+      1,
+      26,
+      27,
+      28,
+      29,
+      42
+    ]
   },
   "sockets": [
     {
       "id": "786768900050c2cef79f",
-      "name": "Socket 1",
+      "name": "Socket Air",
       "ip": "192.168.1.3",
       "port": 5555,
       "mac": "00:50:c2:ce:f7:9f",
@@ -42,7 +49,7 @@
     },
     {
       "id": "786769420050c27190d4",
-      "name": "Socket 3",
+      "name": "Polytron AC",
       "ip": "192.168.1.6",
       "port": 5555,
       "mac": "00:50:c2:71:90:d4",
