@@ -5,7 +5,8 @@
     "defaultPort": 5555,
     "connectTimeoutMs": 2000,
     "responseTimeoutMs": 2500,
-    "autoRefreshSeconds": 5
+    "autoRefreshSeconds": 5,
+    "autoRelocateByMac": true
   },
   "protocol": {
     "vendor": "CozyLife",
@@ -50,7 +51,7 @@
     {
       "id": "786769420050c27190d4",
       "name": "Polytron AC",
-      "ip": "192.168.1.6",
+      "ip": "192.168.1.5",
       "port": 5555,
       "mac": "00:50:c2:71:90:d4",
       "did": "786769420050c27190d4",
@@ -61,8 +62,8 @@
     },
     {
       "id": "793866100050c2a68cc8",
-      "name": "Socket 4",
-      "ip": "192.168.1.9",
+      "name": "Socket PC",
+      "ip": "192.168.1.2",
       "port": 5555,
       "mac": "00:50:c2:a6:8c:c8",
       "did": "793866100050c2a68cc8",

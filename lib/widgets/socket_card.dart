@@ -11,6 +11,7 @@ class SocketCard extends StatelessWidget {
     required this.onRefresh,
     required this.onEdit,
     required this.onDelete,
+    this.onRelocate,
   });
 
   final SmartSocket socket;
@@ -18,6 +19,7 @@ class SocketCard extends StatelessWidget {
   final VoidCallback onRefresh;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onRelocate;
 
   static const Color _emerald = Color(0xFF10B981);
   static const Color _amber = Color(0xFFF59E0B);
@@ -238,19 +240,47 @@ class SocketCard extends StatelessWidget {
             else if (!socket.isOnline)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: _rose.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  socket.lastError ?? 'Perangkat tidak terjangkau di Wi-Fi lokal.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFFFCA5A5),
-                  ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        socket.lastError ??
+                            'Perangkat tidak terjangkau di Wi-Fi lokal.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFFFCA5A5),
+                        ),
+                      ),
+                    ),
+                    if (onRelocate != null &&
+                        (socket.mac != null || socket.did != null)) ...[
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: onRelocate,
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFF38BDF8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.radar, size: 15),
+                        label: const Text(
+                          'Lacak via MAC',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
           ],

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../models/smart_socket.dart';
 import 'cozylife_client.dart';
 import 'cozylife_protocol.dart';
 
@@ -39,17 +40,31 @@ class LanScannerService {
     return '192.168.1';
   }
 
-  /// Memindai host `.1` sampai `.254` secara batch paralel tanpa membebani socket OS.
+  /// Memindai host `.1` sampai `.254` secara batch paralel.
+  /// Jika [targetMacs] atau [targetDids] diisi, pemindaian berhenti lebih awal
+  /// segera setelah seluruh perangkat target ditemukan.
   Future<List<CozyLifeProbeResult>> scanSubnet(
     String subnetPrefix, {
     int port = CozyLifeProtocol.defaultPort,
-    int batchSize = 32,
-    Duration probeTimeout = const Duration(milliseconds: 500),
+    int batchSize = 48,
+    Duration probeTimeout = const Duration(milliseconds: 400),
+    Set<String> skipIps = const {},
+    Set<String> targetMacs = const {},
+    Set<String> targetDids = const {},
     void Function(int scanned, int total)? onProgress,
   }) async {
     final cleanPrefix = _normalizePrefix(subnetPrefix);
     const total = 254;
     final found = <CozyLifeProbeResult>[];
+    final remainingMacs = targetMacs
+        .map(SmartSocket.normalizeMac)
+        .whereType<String>()
+        .toSet();
+    final remainingDids = targetDids
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    final hasTargets = remainingMacs.isNotEmpty || remainingDids.isNotEmpty;
 
     for (var start = 1; start <= total; start += batchSize) {
       final end = (start + batchSize - 1) > total ? total : (start + batchSize - 1);
@@ -57,14 +72,28 @@ class LanScannerService {
 
       for (var host = start; host <= end; host++) {
         final ip = '$cleanPrefix.$host';
+        if (skipIps.contains(ip)) continue;
         futures.add(client.probeDevice(ip, port: port, timeout: probeTimeout));
       }
 
-      final results = await Future.wait(futures);
-      for (final item in results) {
-        if (item != null) {
+      if (futures.isNotEmpty) {
+        final results = await Future.wait(futures);
+        for (final item in results) {
+          if (item == null) continue;
           found.add(item);
+
+          if (hasTargets) {
+            final normMac = SmartSocket.normalizeMac(item.info.mac);
+            final did = item.info.did.trim();
+            if (normMac != null) remainingMacs.remove(normMac);
+            if (did.isNotEmpty) remainingDids.remove(did);
+          }
         }
+      }
+
+      if (hasTargets && remainingMacs.isEmpty && remainingDids.isEmpty) {
+        onProgress?.call(total, total);
+        return found;
       }
 
       onProgress?.call(end, total);

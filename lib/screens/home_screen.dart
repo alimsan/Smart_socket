@@ -135,13 +135,14 @@ class HomeScreen extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (controller.isScanning)
+                if (controller.isScanning || controller.isRelocating)
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     sliver: SliverToBoxAdapter(
                       child: _ScanProgressBanner(
                         scanned: controller.scanScanned,
                         total: controller.scanTotal,
+                        isRelocating: controller.isRelocating,
                       ),
                     ),
                   ),
@@ -207,7 +208,24 @@ class HomeScreen extends StatelessWidget {
       onRefresh: () => controller.refreshSocket(socket.id),
       onEdit: () => _handleEditSocket(context, socket),
       onDelete: () => _handleDeleteSocket(context, socket),
+      onRelocate: controller.isRelocating || controller.isScanning
+          ? null
+          : () => _handleRelocateOffline(context),
     );
+  }
+
+  Future<void> _handleRelocateOffline(BuildContext context) async {
+    final relocated = await controller.relocateOfflineSockets();
+    if (!context.mounted) return;
+    if (relocated > 0) {
+      _showSnack(context, '$relocated socket berhasil dilacak via MAC.');
+    } else {
+      _showSnack(
+        context,
+        'Belum ditemukan socket offline di jaringan.',
+        isError: true,
+      );
+    }
   }
 
   Future<void> _handleScanLan(BuildContext context) async {
@@ -485,14 +503,22 @@ class _SummaryStat extends StatelessWidget {
 }
 
 class _ScanProgressBanner extends StatelessWidget {
-  const _ScanProgressBanner({required this.scanned, required this.total});
+  const _ScanProgressBanner({
+    required this.scanned,
+    required this.total,
+    this.isRelocating = false,
+  });
 
   final int scanned;
   final int total;
+  final bool isRelocating;
 
   @override
   Widget build(BuildContext context) {
     final progress = total > 0 ? scanned / total : 0.0;
+    final label = isRelocating
+        ? 'Melacak IP baru via MAC address... ($scanned / $total host)'
+        : 'Memindai jaringan lokal... ($scanned / $total host)';
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -506,7 +532,7 @@ class _ScanProgressBanner extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Memindai jaringan lokal... ($scanned / $total host)',
+            label,
             style: const TextStyle(fontSize: 12, color: Color(0xFFBAE6FD)),
           ),
           const SizedBox(height: 8),

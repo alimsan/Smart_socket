@@ -12,15 +12,22 @@ class _FakeCozyLifeClient implements CozyLifeClientBase {
   final Map<String, bool> switchStates = {
     '192.168.1.3': true,
     '192.168.1.4': true,
-    '192.168.1.6': false,
-    '192.168.1.9': true,
+    '192.168.1.5': false,
+    '192.168.1.2': true,
   };
 
   final Map<String, int> powerMap = {
     '192.168.1.3': 50,
     '192.168.1.4': 60,
-    '192.168.1.6': 0,
-    '192.168.1.9': 80,
+    '192.168.1.5': 0,
+    '192.168.1.2': 80,
+  };
+
+  final Map<String, ({String did, String mac})> identityMap = {
+    '192.168.1.3': (did: '786768900050c2cef79f', mac: '0050c2cef79f'),
+    '192.168.1.4': (did: '793865490050c26d50d7', mac: '0050c26d50d7'),
+    '192.168.1.5': (did: '786769420050c27190d4', mac: '0050c27190d4'),
+    '192.168.1.2': (did: '793866100050c2a68cc8', mac: '0050c2a68cc8'),
   };
 
   @override
@@ -29,11 +36,15 @@ class _FakeCozyLifeClient implements CozyLifeClientBase {
     int port = CozyLifeProtocol.defaultPort,
     Duration? timeout,
   }) async {
+    final identity = identityMap[ip];
+    if (identity == null) {
+      throw CozyLifeClientException('Offline: $ip');
+    }
     return CozyLifeDeviceInfo(
-      did: 'did_$ip',
+      did: identity.did,
       dtp: '02',
       pid: '2MWESf',
-      mac: '0050c2000001',
+      mac: identity.mac,
       ip: ip,
       rssi: -45,
       sv: '1.0.2',
@@ -95,16 +106,16 @@ void main() {
     await tester.pumpWidget(SmartSocketApp(controller: controller));
     await tester.pumpAndSettle();
 
-    expect(find.text('Socket 1'), findsOneWidget);
+    expect(find.text('Socket Air'), findsOneWidget);
     expect(find.text('Socket 2'), findsOneWidget);
-    expect(find.text('Socket 3'), findsOneWidget);
-    expect(find.text('Socket 4'), findsOneWidget);
+    expect(find.text('Polytron AC'), findsOneWidget);
+    expect(find.text('Socket PC'), findsOneWidget);
 
     // 3 nyala (50W + 60W + 80W = 190W)
     expect(find.text('3 / 4'), findsOneWidget);
     expect(find.text('190 W'), findsOneWidget);
 
-    // Toggle Socket 1 (dari ON ke OFF)
+    // Toggle Socket Air (dari ON ke OFF)
     await tester.tap(find.byKey(const ValueKey('power_btn_786768900050c2cef79f')));
     await tester.pumpAndSettle();
 

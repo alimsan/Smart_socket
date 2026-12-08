@@ -66,15 +66,21 @@ void main() {
       expect(config.version, 1);
       expect(config.network.subnetPrefix, '192.168.1');
       expect(config.network.defaultPort, 5555);
+      expect(config.network.autoRelocateByMac, isTrue);
       expect(config.protocol.vendor, 'CozyLife');
       expect(config.protocol.switchOnValue, 255);
       expect(config.sockets.length, 4);
 
+      expect(config.sockets[0].name, 'Socket Air');
       expect(config.sockets[0].ip, '192.168.1.3');
       expect(config.sockets[0].formattedMac, '00:50:c2:ce:f7:9f');
       expect(config.sockets[0].pid, '2MWESf');
       expect(config.sockets[0].modelName, 'Metering Socket');
       expect(config.sockets[0].enabled, isTrue);
+      expect(config.sockets[2].name, 'Polytron AC');
+      expect(config.sockets[2].ip, '192.168.1.5');
+      expect(config.sockets[3].name, 'Socket PC');
+      expect(config.sockets[3].ip, '192.168.1.2');
     });
 
     test('round-trips toPrettyJson and SmartSocket.toJson/fromJson', () {

@@ -11,6 +11,7 @@ class StarterNetworkConfig {
     this.connectTimeoutMs = 2000,
     this.responseTimeoutMs = 2500,
     this.autoRefreshSeconds = 5,
+    this.autoRelocateByMac = true,
   });
 
   static const StarterNetworkConfig defaults = StarterNetworkConfig();
@@ -20,6 +21,7 @@ class StarterNetworkConfig {
   final int connectTimeoutMs;
   final int responseTimeoutMs;
   final int autoRefreshSeconds;
+  final bool autoRelocateByMac;
 
   factory StarterNetworkConfig.fromJson(Map<String, dynamic> json) {
     final prefix = (json['subnetPrefix'] as String?)?.trim();
@@ -31,6 +33,9 @@ class StarterNetworkConfig {
       connectTimeoutMs: (json['connectTimeoutMs'] as num?)?.toInt() ?? 2000,
       responseTimeoutMs: (json['responseTimeoutMs'] as num?)?.toInt() ?? 2500,
       autoRefreshSeconds: (json['autoRefreshSeconds'] as num?)?.toInt() ?? 5,
+      autoRelocateByMac: json['autoRelocateByMac'] is bool
+          ? json['autoRelocateByMac'] as bool
+          : true,
     );
   }
 
@@ -41,6 +46,7 @@ class StarterNetworkConfig {
       'connectTimeoutMs': connectTimeoutMs,
       'responseTimeoutMs': responseTimeoutMs,
       'autoRefreshSeconds': autoRefreshSeconds,
+      'autoRelocateByMac': autoRelocateByMac,
     };
   }
 }
@@ -231,7 +237,7 @@ class SmartSocketStarterConfig {
       sockets: [
         SmartSocket(
           id: '786768900050c2cef79f',
-          name: 'Socket 1',
+          name: 'Socket Air',
           ip: '192.168.1.3',
           mac: '0050c2cef79f',
           did: '786768900050c2cef79f',
@@ -251,8 +257,8 @@ class SmartSocketStarterConfig {
         ),
         SmartSocket(
           id: '786769420050c27190d4',
-          name: 'Socket 3',
-          ip: '192.168.1.6',
+          name: 'Polytron AC',
+          ip: '192.168.1.5',
           mac: '0050c27190d4',
           did: '786769420050c27190d4',
           pid: '2MWESf',
@@ -261,8 +267,8 @@ class SmartSocketStarterConfig {
         ),
         SmartSocket(
           id: '793866100050c2a68cc8',
-          name: 'Socket 4',
-          ip: '192.168.1.9',
+          name: 'Socket PC',
+          ip: '192.168.1.2',
           mac: '0050c2a68cc8',
           did: '793866100050c2a68cc8',
           pid: '2MWESf',

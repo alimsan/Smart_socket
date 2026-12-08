@@ -16,20 +16,26 @@ class SocketController extends ChangeNotifier {
     required this.scanner,
     required this.storage,
     this.autoRefreshInterval = const Duration(seconds: 5),
+    this.autoRelocateCooldown = const Duration(seconds: 30),
+    this.enableAutoRelocate = true,
   });
 
   final CozyLifeClientBase client;
   final LanScannerService scanner;
   final SocketStorageService storage;
   final Duration autoRefreshInterval;
+  final Duration autoRelocateCooldown;
+  final bool enableAutoRelocate;
 
   final List<SmartSocket> _sockets = [];
   SmartSocketStarterConfig _starterConfig = SmartSocketStarterConfig.fallback();
   Timer? _autoRefreshTimer;
+  DateTime? _lastAutoRelocateAt;
   bool _isDisposed = false;
   bool _isInitialized = false;
   bool _isRefreshingAll = false;
   bool _isScanning = false;
+  bool _isRelocating = false;
   bool _autoRefreshEnabled = true;
   int _scanScanned = 0;
   int _scanTotal = 254;
@@ -40,6 +46,7 @@ class SocketController extends ChangeNotifier {
   bool get isInitialized => _isInitialized;
   bool get isRefreshingAll => _isRefreshingAll;
   bool get isScanning => _isScanning;
+  bool get isRelocating => _isRelocating;
   bool get autoRefreshEnabled => _autoRefreshEnabled;
   int get scanScanned => _scanScanned;
   int get scanTotal => _scanTotal;
@@ -84,12 +91,20 @@ class SocketController extends ChangeNotifier {
     _autoRefreshTimer?.cancel();
     if (!_autoRefreshEnabled || _isDisposed) return;
     _autoRefreshTimer = Timer.periodic(autoRefreshInterval, (_) {
-      if (_isScanning || _isRefreshingAll || !_autoRefreshEnabled) return;
+      if (_isScanning ||
+          _isRelocating ||
+          _isRefreshingAll ||
+          !_autoRefreshEnabled) {
+        return;
+      }
       unawaited(refreshAll(silent: true));
     });
   }
 
-  Future<void> refreshAll({bool silent = false}) async {
+  Future<void> refreshAll({
+    bool silent = false,
+    bool allowAutoRelocate = true,
+  }) async {
     if (_isRefreshingAll || _sockets.isEmpty) return;
     _isRefreshingAll = true;
     if (!silent) {
@@ -104,6 +119,26 @@ class SocketController extends ChangeNotifier {
       _isRefreshingAll = false;
       _safeNotify();
     }
+
+    if (_isDisposed || !allowAutoRelocate || !enableAutoRelocate) return;
+    if (!_starterConfig.network.autoRelocateByMac ||
+        _isScanning ||
+        _isRelocating) {
+      return;
+    }
+
+    final hasOfflineTrackable = _sockets.any(
+      (s) => !s.isOnline && (s.mac != null || s.did != null),
+    );
+    if (!hasOfflineTrackable) return;
+
+    final now = DateTime.now();
+    final cooldownPassed = _lastAutoRelocateAt == null ||
+        now.difference(_lastAutoRelocateAt!) >= autoRelocateCooldown;
+
+    if (!silent || cooldownPassed) {
+      await relocateOfflineSockets(silent: silent);
+    }
   }
 
   Future<void> refreshSocket(String id, {bool skipIfBusy = false}) async {
@@ -116,11 +151,18 @@ class SocketController extends ChangeNotifier {
       var updated = current;
       var configChanged = false;
 
-      if (updated.pid == null ||
+      if (!updated.isOnline ||
+          updated.pid == null ||
           updated.did == null ||
           updated.mac == null ||
           updated.rssi == null) {
         final info = await client.fetchInfo(updated.ip, port: updated.port);
+
+        if (!_matchesIdentity(updated, info)) {
+          await _handleIdentityMismatch(updated, info);
+          return;
+        }
+
         final normalizedMac = SmartSocket.normalizeMac(info.mac);
         updated = updated.copyWith(
           did: info.did.isNotEmpty ? info.did : updated.did,
@@ -133,8 +175,9 @@ class SocketController extends ChangeNotifier {
         configChanged = true;
       }
 
-      final includeMetering =
-          updated.pid == null || updated.pid == '2MWESf' || updated.hasMeteringData;
+      final includeMetering = updated.pid == null ||
+          updated.pid == '2MWESf' ||
+          updated.hasMeteringData;
       final state = await client.queryState(
         updated.ip,
         port: updated.port,
@@ -171,6 +214,69 @@ class SocketController extends ChangeNotifier {
     }
   }
 
+  /// Melacak IP baru untuk socket offline menggunakan MAC/DID di jaringan lokal.
+  Future<int> relocateOfflineSockets({bool silent = false}) async {
+    if (_isRelocating || _isScanning) return 0;
+
+    final offlineTargets = _sockets
+        .where((s) => !s.isOnline && (s.mac != null || s.did != null))
+        .toList(growable: false);
+    if (offlineTargets.isEmpty) return 0;
+
+    _isRelocating = true;
+    _lastAutoRelocateAt = DateTime.now();
+    _scanScanned = 0;
+    _scanTotal = 254;
+    if (!silent) {
+      _safeNotify();
+    } else {
+      _safeNotify();
+    }
+
+    try {
+      final targetMacs = offlineTargets
+          .map((s) => SmartSocket.normalizeMac(s.mac))
+          .whereType<String>()
+          .toSet();
+      final targetDids = offlineTargets
+          .map((s) => s.did?.trim())
+          .whereType<String>()
+          .where((d) => d.isNotEmpty)
+          .toSet();
+      final skipIps = _sockets
+          .where((s) => s.isOnline)
+          .map((s) => s.ip)
+          .toSet();
+
+      final prefix = await scanner.detectLocalSubnetPrefix();
+      final discovered = await scanner.scanSubnet(
+        prefix,
+        skipIps: skipIps,
+        targetMacs: targetMacs,
+        targetDids: targetDids,
+        onProgress: (scanned, total) {
+          _scanScanned = scanned;
+          _scanTotal = total;
+          _safeNotify();
+        },
+      );
+
+      final relocated = _mergeDiscoveredDevices(
+        discovered,
+        addUnmatched: false,
+        relocateOnlyIds: offlineTargets.map((s) => s.id).toSet(),
+      );
+
+      if (relocated.updated > 0) {
+        await storage.saveSockets(_sockets);
+      }
+      return relocated.updated;
+    } finally {
+      _isRelocating = false;
+      _safeNotify();
+    }
+  }
+
   /// Mengubah status nyala/mati satu soket. Mengembalikan pesan error jika gagal.
   Future<String?> toggleSocket(String id, {bool? targetState}) async {
     final current = _findById(id);
@@ -180,8 +286,9 @@ class SocketController extends ChangeNotifier {
     _replaceSocket(id, current.copyWith(isBusy: true, lastError: null));
 
     try {
-      final includeMetering =
-          current.pid == null || current.pid == '2MWESf' || current.hasMeteringData;
+      final includeMetering = current.pid == null ||
+          current.pid == '2MWESf' ||
+          current.hasMeteringData;
       final newState = await client.setSwitch(
         current.ip,
         nextState,
@@ -196,9 +303,11 @@ class SocketController extends ChangeNotifier {
           isOn: newState.isOn,
           isOnline: true,
           isBusy: false,
-          powerWatts: newState.powerWatts ?? (newState.isOn ? latest.powerWatts : 0),
+          powerWatts:
+              newState.powerWatts ?? (newState.isOn ? latest.powerWatts : 0),
           voltageVolts: newState.voltageVolts ?? latest.voltageVolts,
-          currentMa: newState.currentMa ?? (newState.isOn ? latest.currentMa : 0),
+          currentMa:
+              newState.currentMa ?? (newState.isOn ? latest.currentMa : 0),
           energyWh: newState.energyWh ?? latest.energyWh,
           totalEnergyRaw: newState.totalEnergyRaw ?? latest.totalEnergyRaw,
           lastUpdated: DateTime.now(),
@@ -236,7 +345,7 @@ class SocketController extends ChangeNotifier {
   Future<({int totalFound, int added, int updated})> scanLan({
     String? subnetPrefix,
   }) async {
-    if (_isScanning) {
+    if (_isScanning || _isRelocating) {
       return (totalFound: 0, added: 0, updated: 0);
     }
 
@@ -256,80 +365,16 @@ class SocketController extends ChangeNotifier {
         },
       );
 
-      var added = 0;
-      var updated = 0;
-
-      for (final item in discovered) {
-        final normMac = SmartSocket.normalizeMac(item.info.mac);
-        final did = item.info.did.trim();
-
-        final existingIdx = _sockets.indexWhere((s) {
-          if (did.isNotEmpty && s.did == did) return true;
-          if (normMac != null &&
-              SmartSocket.normalizeMac(s.mac) == normMac) {
-            return true;
-          }
-          return s.ip == item.ip;
-        });
-
-        if (existingIdx >= 0) {
-          final existing = _sockets[existingIdx];
-          _sockets[existingIdx] = existing.copyWith(
-            ip: item.ip,
-            port: item.port,
-            mac: normMac ?? existing.mac,
-            did: did.isNotEmpty ? did : existing.did,
-            pid: item.info.pid.isNotEmpty ? item.info.pid : existing.pid,
-            dtp: item.info.dtp.isNotEmpty ? item.info.dtp : existing.dtp,
-            firmwareVersion: item.info.sv ?? existing.firmwareVersion,
-            rssi: item.info.rssi ?? existing.rssi,
-            isOnline: true,
-            isOn: item.state?.isOn ?? existing.isOn,
-            powerWatts: item.state?.powerWatts ?? existing.powerWatts,
-            voltageVolts: item.state?.voltageVolts ?? existing.voltageVolts,
-            currentMa: item.state?.currentMa ?? existing.currentMa,
-            energyWh: item.state?.energyWh ?? existing.energyWh,
-            totalEnergyRaw: item.state?.totalEnergyRaw ?? existing.totalEnergyRaw,
-            lastUpdated: DateTime.now(),
-            lastError: null,
-          );
-          updated++;
-        } else {
-          final newId = did.isNotEmpty
-              ? did
-              : (normMac ?? '${item.ip}:${item.port}');
-          final newIndex = _sockets.length + 1;
-          _sockets.add(
-            SmartSocket(
-              id: newId,
-              name: 'Socket $newIndex',
-              ip: item.ip,
-              port: item.port,
-              mac: normMac,
-              did: did.isNotEmpty ? did : null,
-              pid: item.info.pid.isNotEmpty ? item.info.pid : null,
-              dtp: item.info.dtp.isNotEmpty ? item.info.dtp : null,
-              firmwareVersion: item.info.sv,
-              rssi: item.info.rssi,
-              isOnline: true,
-              isOn: item.state?.isOn ?? false,
-              powerWatts: item.state?.powerWatts,
-              voltageVolts: item.state?.voltageVolts,
-              currentMa: item.state?.currentMa,
-              energyWh: item.state?.energyWh,
-              totalEnergyRaw: item.state?.totalEnergyRaw,
-              lastUpdated: DateTime.now(),
-            ),
-          );
-          added++;
-        }
-      }
-
-      if (added > 0 || updated > 0) {
+      final result = _mergeDiscoveredDevices(discovered, addUnmatched: true);
+      if (result.added > 0 || result.updated > 0) {
         await storage.saveSockets(_sockets);
       }
 
-      return (totalFound: discovered.length, added: added, updated: updated);
+      return (
+        totalFound: discovered.length,
+        added: result.added,
+        updated: result.updated,
+      );
     } finally {
       _isScanning = false;
       _safeNotify();
@@ -387,6 +432,7 @@ class SocketController extends ChangeNotifier {
       name: cleanName.isNotEmpty ? cleanName : current.name,
       ip: cleanIp,
       port: port,
+      isOnline: ipChanged ? false : current.isOnline,
       lastError: ipChanged ? null : current.lastError,
     );
 
@@ -435,6 +481,152 @@ class SocketController extends ChangeNotifier {
     } catch (e) {
       return 'JSON tidak valid: $e';
     }
+  }
+
+  bool _matchesIdentity(SmartSocket socket, CozyLifeDeviceInfo info) {
+    final socketDid = socket.did?.trim();
+    final infoDid = info.did.trim();
+    if (socketDid != null &&
+        socketDid.isNotEmpty &&
+        infoDid.isNotEmpty &&
+        socketDid != infoDid) {
+      return false;
+    }
+
+    final socketMac = SmartSocket.normalizeMac(socket.mac);
+    final infoMac = SmartSocket.normalizeMac(info.mac);
+    if (socketMac != null && infoMac != null && socketMac != infoMac) {
+      return false;
+    }
+
+    return true;
+  }
+
+  Future<void> _handleIdentityMismatch(
+    SmartSocket current,
+    CozyLifeDeviceInfo actualInfo,
+  ) async {
+    _replaceSocket(
+      current.id,
+      current.copyWith(
+        isOnline: false,
+        lastError: 'IP berubah (MAC tidak cocok), melacak IP baru...',
+      ),
+    );
+
+    final ownerIdx = _findIdentityIndex(actualInfo);
+    if (ownerIdx >= 0 && _sockets[ownerIdx].id != current.id) {
+      final owner = _sockets[ownerIdx];
+      _sockets[ownerIdx] = owner.copyWith(
+        ip: current.ip,
+        port: current.port,
+        rssi: actualInfo.rssi ?? owner.rssi,
+        firmwareVersion: actualInfo.sv ?? owner.firmwareVersion,
+        isOnline: false,
+        lastError: null,
+      );
+      await storage.saveSockets(_sockets);
+      _safeNotify();
+      await refreshSocket(owner.id, skipIfBusy: true);
+    }
+  }
+
+  int _findIdentityIndex(CozyLifeDeviceInfo info) {
+    final did = info.did.trim();
+    final normMac = SmartSocket.normalizeMac(info.mac);
+
+    return _sockets.indexWhere((s) {
+      if (did.isNotEmpty && s.did == did) return true;
+      if (normMac != null && SmartSocket.normalizeMac(s.mac) == normMac) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /// Pencocokan dua tahap:
+  /// 1) Cocokkan DID/MAC terlebih dahulu di seluruh daftar.
+  /// 2) Hanya cocokkan IP jika socket belum punya DID maupun MAC (entri manual baru).
+  int _findMatchingSocketIndex(CozyLifeDeviceInfo info, String ip) {
+    final byIdentity = _findIdentityIndex(info);
+    if (byIdentity >= 0) return byIdentity;
+
+    return _sockets.indexWhere(
+      (s) => s.ip == ip && s.did == null && s.mac == null,
+    );
+  }
+
+  ({int added, int updated}) _mergeDiscoveredDevices(
+    List<CozyLifeProbeResult> discovered, {
+    required bool addUnmatched,
+    Set<String>? relocateOnlyIds,
+  }) {
+    var added = 0;
+    var updated = 0;
+
+    for (final item in discovered) {
+      final normMac = SmartSocket.normalizeMac(item.info.mac);
+      final did = item.info.did.trim();
+      final existingIdx = _findMatchingSocketIndex(item.info, item.ip);
+
+      if (existingIdx >= 0) {
+        final existing = _sockets[existingIdx];
+        if (relocateOnlyIds != null &&
+            !relocateOnlyIds.contains(existing.id)) {
+          continue;
+        }
+        _sockets[existingIdx] = existing.copyWith(
+          ip: item.ip,
+          port: item.port,
+          mac: normMac ?? existing.mac,
+          did: did.isNotEmpty ? did : existing.did,
+          pid: item.info.pid.isNotEmpty ? item.info.pid : existing.pid,
+          dtp: item.info.dtp.isNotEmpty ? item.info.dtp : existing.dtp,
+          firmwareVersion: item.info.sv ?? existing.firmwareVersion,
+          rssi: item.info.rssi ?? existing.rssi,
+          isOnline: true,
+          isOn: item.state?.isOn ?? existing.isOn,
+          powerWatts: item.state?.powerWatts ?? existing.powerWatts,
+          voltageVolts: item.state?.voltageVolts ?? existing.voltageVolts,
+          currentMa: item.state?.currentMa ?? existing.currentMa,
+          energyWh: item.state?.energyWh ?? existing.energyWh,
+          totalEnergyRaw: item.state?.totalEnergyRaw ?? existing.totalEnergyRaw,
+          lastUpdated: DateTime.now(),
+          lastError: null,
+        );
+        updated++;
+      } else if (addUnmatched) {
+        final newId = did.isNotEmpty
+            ? did
+            : (normMac ?? '${item.ip}:${item.port}');
+        final newIndex = _sockets.length + 1;
+        _sockets.add(
+          SmartSocket(
+            id: newId,
+            name: 'Socket $newIndex',
+            ip: item.ip,
+            port: item.port,
+            mac: normMac,
+            did: did.isNotEmpty ? did : null,
+            pid: item.info.pid.isNotEmpty ? item.info.pid : null,
+            dtp: item.info.dtp.isNotEmpty ? item.info.dtp : null,
+            firmwareVersion: item.info.sv,
+            rssi: item.info.rssi,
+            isOnline: true,
+            isOn: item.state?.isOn ?? false,
+            powerWatts: item.state?.powerWatts,
+            voltageVolts: item.state?.voltageVolts,
+            currentMa: item.state?.currentMa,
+            energyWh: item.state?.energyWh,
+            totalEnergyRaw: item.state?.totalEnergyRaw,
+            lastUpdated: DateTime.now(),
+          ),
+        );
+        added++;
+      }
+    }
+
+    return (added: added, updated: updated);
   }
 
   Future<SmartSocketStarterConfig> _storageLoadStarter() {
