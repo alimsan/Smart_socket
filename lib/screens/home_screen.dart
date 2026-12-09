@@ -62,6 +62,20 @@ class HomeScreen extends StatelessWidget {
                 onPressed: () => _handleAddSocket(context),
               ),
               IconButton(
+                tooltip: controller.isCloudAuthenticated
+                    ? 'CozyLife Cloud (Terhubung)'
+                    : 'Login CozyLife Cloud (Selular)',
+                icon: Icon(
+                  controller.isCloudAuthenticated
+                      ? Icons.cloud_done
+                      : Icons.cloud_outlined,
+                  color: controller.isCloudAuthenticated
+                      ? const Color(0xFF38BDF8)
+                      : const Color(0xFF94A3B8),
+                ),
+                onPressed: () => _handleCloudAuth(context),
+              ),
+              IconButton(
                 tooltip: 'Refresh Semua',
                 icon: const Icon(Icons.refresh),
                 onPressed: controller.isRefreshingAll
@@ -125,7 +139,10 @@ class HomeScreen extends StatelessWidget {
                       onlineCount: controller.onlineCount,
                       activeCount: controller.activeCount,
                       totalPowerWatts: controller.totalPowerWatts,
-                      isRefreshing: controller.isRefreshingAll,
+                      connectionMode: controller.connectionMode,
+                      onModeChanged: controller.setConnectionMode,
+                      isRefreshing: controller.isRefreshingAll ||
+                          controller.isCloudSyncing,
                       onTurnAllOn: sockets.isEmpty
                           ? null
                           : () => _handleTurnAll(context, true),
@@ -167,7 +184,7 @@ class HomeScreen extends StatelessWidget {
                               crossAxisCount: 2,
                               mainAxisSpacing: 12,
                               crossAxisSpacing: 12,
-                              mainAxisExtent: 222,
+                              mainAxisExtent: 256,
                             ),
                             delegate: SliverChildBuilderDelegate(
                               (context, index) =>
@@ -211,6 +228,76 @@ class HomeScreen extends StatelessWidget {
       onRelocate: controller.isRelocating || controller.isScanning
           ? null
           : () => _handleRelocateOffline(context),
+      onViewStats: () => _handleViewStats(context, socket),
+    );
+  }
+
+  Future<void> _handleCloudAuth(BuildContext context) async {
+    final result = await showCloudAuthDialog(
+      context,
+      isAuthenticated: controller.isCloudAuthenticated,
+      hasEnvConfig: controller.envConfig.isConfigured,
+      currentEmail: controller.cloudSession?.email ??
+          (controller.envConfig.email.isEmpty
+              ? null
+              : controller.envConfig.email),
+      cloudError: controller.cloudError,
+    );
+    if (result == null || !context.mounted) return;
+
+    if (result.isLogout) {
+      await controller.logoutCloud();
+      if (context.mounted) {
+        _showSnack(context, 'Logout dari CozyLife Cloud.');
+      }
+      return;
+    }
+
+    String? error;
+    if (result.token != null) {
+      error = await controller.setCloudToken(result.token!);
+    } else if (result.email != null && result.password != null) {
+      error = await controller.loginCloud(
+        email: result.email!,
+        password: result.password!,
+      );
+    }
+
+    if (!context.mounted) return;
+    if (error != null) {
+      _showSnack(context, error, isError: true);
+    } else {
+      _showSnack(context, 'Terhubung ke CozyLife Cloud.');
+    }
+  }
+
+  Future<void> _handleViewStats(
+    BuildContext context,
+    SmartSocket socket,
+  ) async {
+    if (!controller.hasCloudConfig) {
+      await _handleCloudAuth(context);
+      if (!context.mounted || !controller.hasCloudConfig) return;
+    }
+
+    _showSnack(context, 'Memuat statistik energi ${socket.name}...');
+    final res = await controller.fetchSocketEnergyStats(socket.id);
+    if (!context.mounted) return;
+
+    if (res.stats == null) {
+      _showSnack(
+        context,
+        res.error ?? 'Gagal mengambil statistik energi.',
+        isError: true,
+      );
+      return;
+    }
+
+    await showEnergyStatsSheet(
+      context,
+      socket: socket,
+      stats: res.stats!,
+      logs: res.logs,
     );
   }
 
@@ -373,6 +460,8 @@ class _SummaryBanner extends StatelessWidget {
     required this.onlineCount,
     required this.activeCount,
     required this.totalPowerWatts,
+    required this.connectionMode,
+    required this.onModeChanged,
     required this.isRefreshing,
     required this.onTurnAllOn,
     required this.onTurnAllOff,
@@ -382,6 +471,8 @@ class _SummaryBanner extends StatelessWidget {
   final int onlineCount;
   final int activeCount;
   final int totalPowerWatts;
+  final ConnectionMode connectionMode;
+  final ValueChanged<ConnectionMode> onModeChanged;
   final bool isRefreshing;
   final VoidCallback? onTurnAllOn;
   final VoidCallback? onTurnAllOff;
@@ -426,7 +517,37 @@ class _SummaryBanner extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<ConnectionMode>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: ConnectionMode.auto,
+                  label: Text('Auto'),
+                  icon: Icon(Icons.auto_awesome, size: 15),
+                ),
+                ButtonSegment(
+                  value: ConnectionMode.localOnly,
+                  label: Text('Wi-Fi'),
+                  icon: Icon(Icons.wifi, size: 15),
+                ),
+                ButtonSegment(
+                  value: ConnectionMode.cloudOnly,
+                  label: Text('Cloud'),
+                  icon: Icon(Icons.cloud_outlined, size: 15),
+                ),
+              ],
+              selected: {connectionMode},
+              onSelectionChanged: (selected) {
+                if (selected.isNotEmpty) {
+                  onModeChanged(selected.first);
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(

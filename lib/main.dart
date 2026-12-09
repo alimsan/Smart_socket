@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'controllers/socket_controller.dart';
 import 'screens/home_screen.dart';
 import 'services/cozylife_client.dart';
+import 'services/env_config_service.dart';
 import 'services/lan_scanner_service.dart';
 import 'services/socket_storage_service.dart';
 
@@ -36,6 +37,7 @@ class _SmartSocketAppState extends State<SmartSocketApp> {
         client: client,
         scanner: LanScannerService(client: client),
         storage: SocketStorageService(),
+        envService: EnvConfigService(),
       );
       _ownsController = true;
       _controller.initialize();

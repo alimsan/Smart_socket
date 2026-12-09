@@ -1,6 +1,8 @@
+import 'cloud_models.dart';
+
 const Object _unset = Object();
 
-/// Model data untuk satu unit CozyLife Smart Socket di jaringan lokal.
+/// Model data untuk satu unit CozyLife Smart Socket di jaringan lokal maupun Cloud.
 class SmartSocket {
   const SmartSocket({
     required this.id,
@@ -14,6 +16,11 @@ class SmartSocket {
     this.firmwareVersion,
     this.modelName,
     this.enabled = true,
+    this.deviceKey,
+    this.cloudHost,
+    this.cloudPort,
+    this.dataSource,
+    this.energyStats,
     this.rssi,
     this.isOn = false,
     this.isOnline = false,
@@ -38,6 +45,11 @@ class SmartSocket {
   final String? firmwareVersion;
   final String? modelName;
   final bool enabled;
+  final String? deviceKey;
+  final String? cloudHost;
+  final int? cloudPort;
+  final String? dataSource;
+  final DeviceEnergyStats? energyStats;
   final int? rssi;
   final bool isOn;
   final bool isOnline;
@@ -86,6 +98,11 @@ class SmartSocket {
     Object? firmwareVersion = _unset,
     Object? modelName = _unset,
     bool? enabled,
+    Object? deviceKey = _unset,
+    Object? cloudHost = _unset,
+    Object? cloudPort = _unset,
+    Object? dataSource = _unset,
+    Object? energyStats = _unset,
     Object? rssi = _unset,
     bool? isOn,
     bool? isOnline,
@@ -112,6 +129,14 @@ class SmartSocket {
           : firmwareVersion as String?,
       modelName: modelName == _unset ? this.modelName : modelName as String?,
       enabled: enabled ?? this.enabled,
+      deviceKey: deviceKey == _unset ? this.deviceKey : deviceKey as String?,
+      cloudHost: cloudHost == _unset ? this.cloudHost : cloudHost as String?,
+      cloudPort: cloudPort == _unset ? this.cloudPort : cloudPort as int?,
+      dataSource:
+          dataSource == _unset ? this.dataSource : dataSource as String?,
+      energyStats: energyStats == _unset
+          ? this.energyStats
+          : energyStats as DeviceEnergyStats?,
       rssi: rssi == _unset ? this.rssi : rssi as int?,
       isOn: isOn ?? this.isOn,
       isOnline: isOnline ?? this.isOnline,
@@ -144,6 +169,9 @@ class SmartSocket {
       'firmwareVersion': firmwareVersion,
       'modelName': modelName,
       'enabled': enabled,
+      if (deviceKey != null) 'deviceKey': deviceKey,
+      if (cloudHost != null) 'cloudHost': cloudHost,
+      if (cloudPort != null) 'cloudPort': cloudPort,
     };
   }
 
@@ -153,6 +181,8 @@ class SmartSocket {
     final did = (json['did'] as String?)?.trim();
     final name = (json['name'] as String?)?.trim();
     final modelName = (json['modelName'] as String?)?.trim();
+    final deviceKey = (json['deviceKey'] as String?)?.trim();
+    final cloudHost = (json['cloudHost'] as String?)?.trim();
 
     return SmartSocket(
       id: (id != null && id.isNotEmpty)
@@ -168,6 +198,9 @@ class SmartSocket {
       firmwareVersion: (json['firmwareVersion'] as String?)?.trim(),
       modelName: (modelName != null && modelName.isNotEmpty) ? modelName : null,
       enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+      deviceKey: (deviceKey != null && deviceKey.isNotEmpty) ? deviceKey : null,
+      cloudHost: (cloudHost != null && cloudHost.isNotEmpty) ? cloudHost : null,
+      cloudPort: (json['cloudPort'] as num?)?.toInt(),
     );
   }
 

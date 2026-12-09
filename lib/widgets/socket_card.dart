@@ -12,6 +12,7 @@ class SocketCard extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     this.onRelocate,
+    this.onViewStats,
   });
 
   final SmartSocket socket;
@@ -20,6 +21,7 @@ class SocketCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback? onRelocate;
+  final VoidCallback? onViewStats;
 
   static const Color _emerald = Color(0xFF10B981);
   static const Color _amber = Color(0xFFF59E0B);
@@ -164,23 +166,56 @@ class SocketCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: statusColor.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          statusLabel,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: statusColor,
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              statusLabel,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: statusColor,
+                              ),
+                            ),
                           ),
-                        ),
+                          if (socket.dataSource != null)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (socket.dataSource == 'cloud'
+                                        ? const Color(0xFF38BDF8)
+                                        : _emerald)
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                socket.dataSource == 'cloud'
+                                    ? 'Cloud'
+                                    : 'Wi-Fi',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: socket.dataSource == 'cloud'
+                                      ? const Color(0xFF38BDF8)
+                                      : _emerald,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       if (socket.lastUpdated != null && socket.isOnline) ...[
                         const SizedBox(height: 6),
@@ -283,6 +318,49 @@ class SocketCard extends StatelessWidget {
                   ],
                 ),
               ),
+            if (socket.energyStats != null ||
+                (onViewStats != null &&
+                    socket.did != null &&
+                    socket.did!.isNotEmpty)) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      socket.energyStats != null
+                          ? 'Hari ini ${socket.energyStats!.todayKwh.toStringAsFixed(2)} kWh • Bulan ${socket.energyStats!.monthKwh.toStringAsFixed(2)} kWh'
+                          : 'Data pemakaian kWh tersedia via Cloud',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ),
+                  if (onViewStats != null &&
+                      socket.did != null &&
+                      socket.did!.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: onViewStats,
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.bar_chart, size: 16),
+                      label: const Text(
+                        'Statistik kWh',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
