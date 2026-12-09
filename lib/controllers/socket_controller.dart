@@ -9,6 +9,7 @@ import '../models/smart_socket.dart';
 import '../models/smart_socket_starter_config.dart';
 import '../services/cozylife_client.dart';
 import '../services/cozylife_cloud_client.dart';
+import '../services/cozylife_cloud_tcp_client.dart';
 import '../services/cozylife_protocol.dart';
 import '../services/env_config_service.dart';
 import '../services/lan_scanner_service.dart';
@@ -29,11 +30,13 @@ class SocketController extends ChangeNotifier {
     required this.scanner,
     required this.storage,
     CozyLifeCloudClientBase? cloudClient,
+    CozyLifeCloudTcpClientBase? cloudTcpClient,
     this.envService,
     this.autoRefreshInterval = const Duration(seconds: 5),
     this.autoRelocateCooldown = const Duration(seconds: 30),
     this.enableAutoRelocate = true,
-  }) : _injectedCloudClient = cloudClient;
+  })  : _injectedCloudClient = cloudClient,
+        _cloudTcpClient = cloudTcpClient ?? CozyLifeCloudTcpClient();
 
   static const String _cloudSessionStorageKey = 'cozylife_cloud_session_v1';
 
@@ -41,6 +44,7 @@ class SocketController extends ChangeNotifier {
   final LanScannerService scanner;
   final SocketStorageService storage;
   final CozyLifeCloudClientBase? _injectedCloudClient;
+  final CozyLifeCloudTcpClientBase _cloudTcpClient;
   final EnvConfigService? envService;
   final Duration autoRefreshInterval;
   final Duration autoRelocateCooldown;
@@ -169,7 +173,11 @@ class SocketController extends ChangeNotifier {
     if (_connectionMode == mode) return;
     _connectionMode = mode;
     _safeNotify();
-    unawaited(refreshAll());
+    if (mode == ConnectionMode.cloudOnly) {
+      unawaited(refreshFromCloud());
+    } else {
+      unawaited(refreshAll());
+    }
   }
 
   void setAutoRefresh(bool enabled) {
@@ -280,13 +288,25 @@ class SocketController extends ChangeNotifier {
     bool silent = false,
     bool allowAutoRelocate = true,
   }) async {
-    if (_isRefreshingAll) return;
-
     if (_connectionMode == ConnectionMode.cloudOnly) {
       if (_sockets.isEmpty && !hasCloudConfig) return;
       await refreshFromCloud(silent: silent);
       return;
     }
+
+    // Pada background auto-refresh di mode Auto, jika perangkat sudah berjalan lewat Cloud
+    // (jaringan selular), tetap perbarui via Cloud agar tidak mereset kartu ke Offline lokal tiap 5 dtk.
+    final currentlyOnCloud = _sockets.any((s) => s.dataSource == 'cloud') &&
+        !_sockets.any((s) => s.isOnline && s.dataSource == 'local');
+    if (silent &&
+        _connectionMode == ConnectionMode.auto &&
+        currentlyOnCloud &&
+        hasCloudConfig) {
+      await refreshFromCloud(silent: true);
+      return;
+    }
+
+    if (_isRefreshingAll) return;
 
     if (_sockets.isEmpty) {
       if (_connectionMode == ConnectionMode.auto && hasCloudConfig) {
@@ -309,7 +329,7 @@ class SocketController extends ChangeNotifier {
       _safeNotify();
     }
 
-    if (_isDisposed) return;
+    if (_isDisposed || _connectionMode == ConnectionMode.cloudOnly) return;
 
     // Jika mode Auto & seluruh soket gagal dijangkau secara lokal sementara Cloud siap,
     // langsung fallback ke CozyLife Cloud (skenario jaringan selular 4G/5G).
@@ -399,11 +419,14 @@ class SocketController extends ChangeNotifier {
         lastError: null,
       );
 
+      if (_connectionMode == ConnectionMode.cloudOnly) return;
+
       _replaceSocket(id, updated);
       if (configChanged) {
         await storage.saveSockets(_sockets);
       }
     } catch (err) {
+      if (_connectionMode == ConnectionMode.cloudOnly) return;
       final latest = _findById(id);
       if (latest != null) {
         _replaceSocket(
@@ -525,14 +548,35 @@ class SocketController extends ChangeNotifier {
       if (listChanged) {
         await storage.saveSockets(_sockets);
       }
+      _safeNotify();
 
-      // Ambil statistik energi (kWh) & status ON/OFF terbaru dari log DPID secara paralel.
+      // Ambil live status/watt via 1 koneksi TCP Relay per (host:port) dan statistik kWh secara paralel.
       if (activeToken.isNotEmpty) {
         final trackable = _sockets
             .where((s) => s.did != null && s.did!.isNotEmpty)
             .toList(growable: false);
+
+        final relayStatesFuture = _queryGroupedCloudRelayStates(
+          token: activeToken,
+          sockets: trackable,
+        );
+        final statsByDidFuture = _fetchGroupedCloudStats(
+          token: activeToken,
+          sockets: trackable,
+        );
+
+        final relayStates = await relayStatesFuture;
+        final statsByDid = await statsByDidFuture;
+
         await Future.wait(
-          trackable.map((socket) => _syncSocketCloudTelemetry(activeToken, socket)),
+          trackable.map(
+            (socket) => _applyCloudTelemetry(
+              token: activeToken,
+              socket: socket,
+              liveState: relayStates[socket.did!],
+              stats: statsByDid[socket.did!],
+            ),
+          ),
         );
       }
 
@@ -547,49 +591,129 @@ class SocketController extends ChangeNotifier {
     }
   }
 
-  Future<void> _syncSocketCloudTelemetry(
-    String token,
-    SmartSocket socket,
-  ) async {
+  Future<Map<String, CozyLifeSocketState>> _queryGroupedCloudRelayStates({
+    required String token,
+    required List<SmartSocket> sockets,
+  }) async {
+    final grouped = <String, ({String host, int port, List<CloudRelayDeviceTarget> targets})>{};
+    for (final s in sockets) {
+      final did = s.did;
+      final key = s.deviceKey;
+      final host = s.cloudHost;
+      final port = s.cloudPort;
+      if (!s.isOnline ||
+          did == null ||
+          did.isEmpty ||
+          key == null ||
+          host == null ||
+          port == null) {
+        continue;
+      }
+      final groupKey = '$host:$port';
+      final bucket = grouped.putIfAbsent(
+        groupKey,
+        () => (host: host, port: port, targets: <CloudRelayDeviceTarget>[]),
+      );
+      bucket.targets.add(
+        CloudRelayDeviceTarget(
+          deviceId: did,
+          deviceKey: key,
+          includeMetering:
+              s.pid == null || s.pid == '2MWESf' || s.hasMeteringData,
+        ),
+      );
+    }
+
+    if (grouped.isEmpty) return const <String, CozyLifeSocketState>{};
+
+    final merged = <String, CozyLifeSocketState>{};
+    await Future.wait(
+      grouped.values.map((group) async {
+        try {
+          final states = await _cloudTcpClient.queryDevicesOnRelay(
+            host: group.host,
+            port: group.port,
+            targets: group.targets,
+            token: token,
+          );
+          merged.addAll(states);
+        } catch (_) {
+          // Abaikan error grup; fallback ke fetchSwitchLogs per soket.
+        }
+      }),
+    );
+    return merged;
+  }
+
+  Future<Map<String, DeviceEnergyStats>> _fetchGroupedCloudStats({
+    required String token,
+    required List<SmartSocket> sockets,
+  }) async {
+    final out = <String, DeviceEnergyStats>{};
+    await Future.wait(
+      sockets.map((socket) async {
+        final did = socket.did;
+        if (did == null || did.isEmpty) return;
+        try {
+          out[did] = await _activeCloudClient.fetchDeviceStats(
+            token: token,
+            deviceId: did,
+            offsetHours: _envConfig.offsetHours,
+          );
+        } catch (_) {
+          // Statistik opsional; tidak menggagalkan sinkronisasi utama.
+        }
+      }),
+    );
+    return out;
+  }
+
+  Future<void> _applyCloudTelemetry({
+    required String token,
+    required SmartSocket socket,
+    CozyLifeSocketState? liveState,
+    DeviceEnergyStats? stats,
+  }) async {
     final did = socket.did;
     if (did == null || did.isEmpty) return;
 
-    DeviceEnergyStats? stats;
     List<DpidLogEntry>? logs;
-
-    try {
-      stats = await _activeCloudClient.fetchDeviceStats(
-        token: token,
-        deviceId: did,
-        offsetHours: _envConfig.offsetHours,
-      );
-    } catch (_) {
-      stats = null;
-    }
-
-    try {
-      logs = await _activeCloudClient.fetchSwitchLogs(
-        token: token,
-        deviceId: did,
-        page: 1,
-        pageCount: 1,
-      );
-    } catch (_) {
-      logs = null;
+    if (liveState == null) {
+      try {
+        logs = await _activeCloudClient.fetchSwitchLogs(
+          token: token,
+          deviceId: did,
+          page: 1,
+          pageCount: 1,
+        );
+      } catch (_) {
+        logs = null;
+      }
     }
 
     final latest = _findById(socket.id);
     if (latest == null) return;
 
-    final latestSwitchOn =
-        (logs != null && logs.isNotEmpty) ? logs.first.isSwitchOn : latest.isOn;
+    final latestSwitchOn = liveState?.isOn ??
+        ((logs != null && logs.isNotEmpty)
+            ? logs.first.isSwitchOn
+            : latest.isOn);
+
+    final liveVolt = liveState?.voltageVolts;
+    final resolvedVolt = (liveVolt != null && liveVolt > 0)
+        ? liveVolt
+        : (latest.voltageVolts ?? liveVolt);
 
     _replaceSocket(
       socket.id,
       latest.copyWith(
         isOn: latestSwitchOn,
+        powerWatts: liveState?.powerWatts ?? latest.powerWatts,
+        voltageVolts: resolvedVolt,
+        currentMa: liveState?.currentMa ?? latest.currentMa,
         energyStats: stats ?? latest.energyStats,
-        energyWh: stats?.todayWh ?? latest.energyWh,
+        energyWh: liveState?.energyWh ?? stats?.todayWh ?? latest.energyWh,
+        totalEnergyRaw: liveState?.totalEnergyRaw ?? latest.totalEnergyRaw,
         lastUpdated: DateTime.now(),
       ),
     );
@@ -736,17 +860,20 @@ class SocketController extends ChangeNotifier {
     }
   }
 
-  /// Mengubah status nyala/mati satu soket. Mengembalikan pesan error jika gagal.
+  /// Mengubah status nyala/mati satu soket via Wi-Fi lokal atau CozyLife Cloud Relay (4G).
+  /// Mengembalikan pesan error jika gagal.
   Future<String?> toggleSocket(String id, {bool? targetState}) async {
     final current = _findById(id);
     if (current == null || current.isBusy) return null;
 
-    if (_connectionMode == ConnectionMode.cloudOnly) {
-      return '${current.name}: Mode Cloud saat ini mendukung monitoring status & statistik kWh via selular. Untuk kontrol ON/OFF langsung gunakan Wi-Fi lokal atau VPN rumah.';
-    }
-
     final nextState = targetState ?? !current.isOn;
     _replaceSocket(id, current.copyWith(isBusy: true, lastError: null));
+
+    if (_connectionMode == ConnectionMode.cloudOnly ||
+        (_connectionMode == ConnectionMode.auto &&
+            current.dataSource == 'cloud')) {
+      return _toggleViaCloud(id, nextState);
+    }
 
     try {
       final includeMetering = current.pid == null ||
@@ -780,21 +907,105 @@ class SocketController extends ChangeNotifier {
       );
       return null;
     } catch (err) {
-      final latest = _findById(id) ?? current;
-      if (latest.dataSource == 'cloud') {
-        _replaceSocket(
-          id,
-          latest.copyWith(isBusy: false),
-        );
-        return '${latest.name}: Terhubung via Cloud (selular). Kontrol ON/OFF butuh jaringan Wi-Fi lokal atau capture protokol kontrol TCP port ${latest.cloudPort ?? 8897}.';
+      if (_connectionMode == ConnectionMode.auto && hasCloudConfig) {
+        return _toggleViaCloud(id, nextState);
       }
 
+      final latest = _findById(id) ?? current;
       final message = err.toString();
       _replaceSocket(
         id,
         latest.copyWith(
           isBusy: false,
           isOnline: false,
+          lastError: message,
+        ),
+      );
+      return '${latest.name}: $message';
+    }
+  }
+
+  Future<String?> _toggleViaCloud(String id, bool nextState) async {
+    final initial = _findById(id);
+    if (initial == null) return null;
+    var current = initial;
+
+    try {
+      final token = await ensureCloudToken();
+      if (token == null || token.isEmpty) {
+        throw const CozyLifeCloudException(
+          'Silakan login CozyLife Cloud terlebih dahulu untuk kontrol via 4G.',
+          isAuthError: true,
+        );
+      }
+
+      if (current.did == null ||
+          current.did!.isEmpty ||
+          current.deviceKey == null ||
+          current.cloudHost == null ||
+          current.cloudPort == null) {
+        await refreshFromCloud(silent: true);
+        final refreshed = _findById(id);
+        if (refreshed == null) return null;
+        current = refreshed;
+      }
+
+      if (current.did == null ||
+          current.did!.isEmpty ||
+          current.deviceKey == null ||
+          current.cloudHost == null ||
+          current.cloudPort == null) {
+        throw const CozyLifeClientException(
+          'Metadata Cloud (device_key/relay port) tidak ditemukan untuk socket ini.',
+        );
+      }
+
+      final includeMetering = current.pid == null ||
+          current.pid == '2MWESf' ||
+          current.hasMeteringData;
+      final newState = await _cloudTcpClient.setDeviceSwitch(
+        host: current.cloudHost!,
+        port: current.cloudPort!,
+        deviceId: current.did!,
+        deviceKey: current.deviceKey!,
+        turnOn: nextState,
+        token: _cloudSession?.token ?? token,
+        includeMetering: includeMetering,
+      );
+
+      final latest = _findById(id) ?? current;
+      final liveVolt = newState.voltageVolts;
+      final resolvedVolt = (liveVolt != null && liveVolt > 0)
+          ? liveVolt
+          : (latest.voltageVolts ?? liveVolt);
+      _replaceSocket(
+        id,
+        latest.copyWith(
+          isOn: newState.isOn,
+          isOnline: true,
+          dataSource: 'cloud',
+          isBusy: false,
+          powerWatts:
+              newState.powerWatts ?? (newState.isOn ? latest.powerWatts : 0),
+          voltageVolts: resolvedVolt,
+          currentMa:
+              newState.currentMa ?? (newState.isOn ? latest.currentMa : 0),
+          energyWh: newState.energyWh ?? latest.energyWh,
+          totalEnergyRaw: newState.totalEnergyRaw ?? latest.totalEnergyRaw,
+          lastUpdated: DateTime.now(),
+          lastError: null,
+        ),
+      );
+      return null;
+    } catch (err) {
+      final latest = _findById(id) ?? initial;
+      final message = err.toString();
+      final isRelayOffline = message.toLowerCase().contains('offline');
+      _replaceSocket(
+        id,
+        latest.copyWith(
+          isBusy: false,
+          isOnline: isRelayOffline ? false : latest.isOnline,
           lastError: message,
         ),
       );

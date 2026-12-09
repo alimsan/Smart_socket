@@ -152,6 +152,19 @@ class HomeScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (controller.cloudError != null &&
+                    (controller.connectionMode == ConnectionMode.cloudOnly ||
+                        !sockets.any((s) => s.isOnline)))
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    sliver: SliverToBoxAdapter(
+                      child: _CloudErrorBanner(
+                        message: controller.cloudError!,
+                        onLogin: () => _handleCloudAuth(context),
+                        onRetry: () => controller.refreshFromCloud(),
+                      ),
+                    ),
+                  ),
                 if (controller.isScanning || controller.isRelocating)
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -619,6 +632,67 @@ class _SummaryStat extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CloudErrorBanner extends StatelessWidget {
+  const _CloudErrorBanner({
+    required this.message,
+    required this.onLogin,
+    required this.onRetry,
+  });
+
+  final String message;
+  final VoidCallback onLogin;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF7F1D1D).withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFFEF4444).withValues(alpha: 0.5),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off, size: 18, color: Color(0xFFFCA5A5)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFFECACA)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: onLogin,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF38BDF8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Login Cloud', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Coba Lagi', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -7,12 +7,17 @@ import 'package:smartsocket/controllers/socket_controller.dart';
 import 'package:smartsocket/models/cloud_models.dart';
 import 'package:smartsocket/services/cozylife_client.dart';
 import 'package:smartsocket/services/cozylife_cloud_client.dart';
+import 'package:smartsocket/services/cozylife_cloud_tcp_client.dart';
 import 'package:smartsocket/services/cozylife_protocol.dart';
 import 'package:smartsocket/services/env_config_service.dart';
 import 'package:smartsocket/services/lan_scanner_service.dart';
 import 'package:smartsocket/services/socket_storage_service.dart';
 
 class _OfflineLocalClient implements CozyLifeClientBase {
+  _OfflineLocalClient({this.delay = Duration.zero});
+
+  final Duration delay;
+  int fetchInfoCalls = 0;
   int probeCalls = 0;
 
   @override
@@ -21,6 +26,10 @@ class _OfflineLocalClient implements CozyLifeClientBase {
     int port = CozyLifeProtocol.defaultPort,
     Duration? timeout,
   }) async {
+    fetchInfoCalls++;
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
     throw const CozyLifeClientException('Jaringan lokal tidak terjangkau');
   }
 
@@ -135,6 +144,85 @@ class _FakeCloudClient implements CozyLifeCloudClientBase {
   }
 }
 
+class _FakeCloudTcpClient implements CozyLifeCloudTcpClientBase {
+  final Map<String, bool> switchStates = {
+    '786768900050c2cef79f': true,
+    '786769420050c27190d4': false,
+  };
+  int queryCalls = 0;
+  int batchQueryCalls = 0;
+  int setCalls = 0;
+
+  @override
+  Future<CozyLifeSocketState> queryDeviceState({
+    required String host,
+    required int port,
+    required String deviceId,
+    required String deviceKey,
+    String? token,
+    bool includeMetering = true,
+    Duration? timeout,
+  }) async {
+    queryCalls++;
+    final isOn = switchStates[deviceId] ?? false;
+    return CozyLifeSocketState(
+      isOn: isOn,
+      powerWatts: isOn ? 247 : 0,
+      voltageVolts: 220,
+      currentMa: isOn ? 1120 : 0,
+      energyWh: 909,
+    );
+  }
+
+  @override
+  Future<Map<String, CozyLifeSocketState>> queryDevicesOnRelay({
+    required String host,
+    required int port,
+    required List<CloudRelayDeviceTarget> targets,
+    String? token,
+    Duration? timeout,
+  }) async {
+    batchQueryCalls++;
+    final out = <String, CozyLifeSocketState>{};
+    for (final t in targets) {
+      out[t.deviceId] = await queryDeviceState(
+        host: host,
+        port: port,
+        deviceId: t.deviceId,
+        deviceKey: t.deviceKey,
+        token: token,
+        includeMetering: t.includeMetering,
+        timeout: timeout,
+      );
+    }
+    return out;
+  }
+
+  @override
+  Future<CozyLifeSocketState> setDeviceSwitch({
+    required String host,
+    required int port,
+    required String deviceId,
+    required String deviceKey,
+    required bool turnOn,
+    String? token,
+    bool includeMetering = true,
+    Duration? timeout,
+  }) async {
+    setCalls++;
+    switchStates[deviceId] = turnOn;
+    return queryDeviceState(
+      host: host,
+      port: port,
+      deviceId: deviceId,
+      deviceKey: deviceKey,
+      token: token,
+      includeMetering: includeMetering,
+      timeout: timeout,
+    );
+  }
+}
+
 class _FakeEnvBundle extends CachingAssetBundle {
   _FakeEnvBundle(this.content);
 
@@ -219,11 +307,12 @@ export COZYLIFE_PASSWORD='secret_value'
   });
 
   group('SocketController cellular Cloud fallback', () {
-    test('falls back to Cloud automatically on cellular and loads kWh stats',
+    test('falls back to Cloud automatically on cellular and toggles via Cloud TCP',
         () async {
       SharedPreferences.setMockInitialValues({});
       final localClient = _OfflineLocalClient();
       final cloudClient = _FakeCloudClient();
+      final cloudTcpClient = _FakeCloudTcpClient();
       final envBundle = _FakeEnvBundle('''
 COZYLIFE_API_BASE_URL=https://api-us.doiting.com
 COZYLIFE_EMAIL=demo@example.com
@@ -236,6 +325,7 @@ COZYLIFE_OFFSET_HOURS=8
         scanner: LanScannerService(client: localClient),
         storage: SocketStorageService(),
         cloudClient: cloudClient,
+        cloudTcpClient: cloudTcpClient,
         envService: _TestEnvService(envBundle),
       );
 
@@ -243,8 +333,16 @@ COZYLIFE_OFFSET_HOURS=8
 
       expect(cloudClient.loginCalls, 1);
       expect(controller.isCloudAuthenticated, isTrue);
+      expect(cloudTcpClient.batchQueryCalls, 1);
+      expect(cloudTcpClient.queryCalls, greaterThanOrEqualTo(2));
       // Tidak membuang waktu scan LAN 254 IP saat semua offline & Cloud siap
       expect(localClient.probeCalls, 0);
+
+      // Background auto-refresh di mode Auto saat sudah di Cloud tidak boleh probe LAN lagi
+      final fetchCallsBeforeSilent = localClient.fetchInfoCalls;
+      await controller.refreshAll(silent: true);
+      expect(localClient.fetchInfoCalls, fetchCallsBeforeSilent);
+      expect(cloudTcpClient.batchQueryCalls, 2);
 
       final air = controller.sockets.firstWhere(
         (s) => s.did == '786768900050c2cef79f',
@@ -252,13 +350,73 @@ COZYLIFE_OFFSET_HOURS=8
       expect(air.dataSource, 'cloud');
       expect(air.isOnline, isTrue);
       expect(air.isOn, isTrue);
+      expect(air.powerWatts, 247);
+      expect(air.voltageVolts, 220);
+      expect(air.currentMa, 1120);
       expect(air.energyStats?.todayKwh, closeTo(0.909, 0.0001));
       expect(air.energyStats?.monthKwh, closeTo(59.172, 0.0001));
+
+      // Toggle OFF lewat Cloud TCP Relay
+      final offErr = await controller.toggleSocket(air.id);
+      expect(offErr, isNull);
+      expect(cloudTcpClient.setCalls, 1);
+      final airAfterOff = controller.sockets.firstWhere((s) => s.id == air.id);
+      expect(airAfterOff.isOn, isFalse);
+      expect(airAfterOff.powerWatts, 0);
+
+      // Pindah ke mode cloudOnly dan toggle ON kembali
+      controller.setConnectionMode(ConnectionMode.cloudOnly);
+      final onErr = await controller.toggleSocket(air.id);
+      expect(onErr, isNull);
+      expect(cloudTcpClient.setCalls, 2);
+      final airAfterOn = controller.sockets.firstWhere((s) => s.id == air.id);
+      expect(airAfterOn.isOn, isTrue);
+      expect(airAfterOn.powerWatts, 247);
 
       final statsRes = await controller.fetchSocketEnergyStats(air.id);
       expect(statsRes.error, isNull);
       expect(statsRes.stats?.yesterdayKwh, closeTo(8.383, 0.0001));
       expect(statsRes.logs.length, 1);
+
+      controller.dispose();
+    });
+
+    test('switching to cloudOnly mid-local-timeout is not overwritten',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final slowLocalClient = _OfflineLocalClient(
+        delay: const Duration(milliseconds: 120),
+      );
+      final cloudClient = _FakeCloudClient();
+      final cloudTcpClient = _FakeCloudTcpClient();
+      final envBundle = _FakeEnvBundle('''
+COZYLIFE_API_BASE_URL=https://api-us.doiting.com
+COZYLIFE_EMAIL=demo@example.com
+COZYLIFE_PASSWORD=demo_pass
+''');
+
+      final controller = SocketController(
+        client: slowLocalClient,
+        scanner: LanScannerService(client: slowLocalClient),
+        storage: SocketStorageService(),
+        cloudClient: cloudClient,
+        cloudTcpClient: cloudTcpClient,
+        envService: _TestEnvService(envBundle),
+      );
+
+      // Mulai initialize (yang memicu local timeout 120ms), lalu segera pindah ke cloudOnly.
+      final initFuture = controller.initialize(startTimer: false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      controller.setConnectionMode(ConnectionMode.cloudOnly);
+      await initFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+
+      final air = controller.sockets.firstWhere(
+        (s) => s.did == '786768900050c2cef79f',
+      );
+      expect(air.isOnline, isTrue);
+      expect(air.dataSource, 'cloud');
+      expect(air.powerWatts, 247);
 
       controller.dispose();
     });
